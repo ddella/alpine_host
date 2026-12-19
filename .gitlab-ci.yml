@@ -1,0 +1,77 @@
+---
+# Builds the alpine-host image for amd64 and arm64 on native runners (no QEMU),
+# then joins both into one multi-arch image in this project's container registry.
+#
+# The jobs live in .gitlab/ci/alpine.yml; the templates they share are defined below.
+#
+# Run it from Build → Pipelines → New pipeline (/-/pipelines/new), or with:
+#   glab ci run --input "alpine_version:3.25"
+
+spec:
+  inputs:
+    alpine_version:
+      description: "select the Alpine version of the base image"
+      options: ["3.23", "3.24", "3.25"]
+      default: "3.25"
+    tag_latest:
+      description: "also tag the image as 'latest' (uncheck when rebuilding an older Alpine version)"
+      type: boolean
+      default: true
+---
+workflow:
+  name: "Build alpine-host container (native runners) - Alpine $[[ inputs.alpine_version ]]"
+  rules:
+    # Manual runs only, like workflow_dispatch: "web" is the GUI, "api" is glab ci run.
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_PIPELINE_SOURCE == "api"
+
+variables:
+  ALPINE_VERSION: "$[[ inputs.alpine_version ]]"
+  TAG_LATEST: "$[[ inputs.tag_latest ]]"
+
+include:
+  - local: .gitlab/ci/alpine.yml
+
+stages:
+  - metadata
+  - build
+  - publish
+
+default:
+  image: docker:29
+
+# ---------- Shared job templates, used with "extends" in .gitlab/ci/alpine.yml ----------
+
+.registry_login:
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+
+# Build on the amd64 and arm64 hosted runners, with a Docker daemon (dind) to build and run the image.
+.native_build:
+  extends: .registry_login
+  stage: build
+  parallel:
+    matrix:
+      - ARCH: amd64
+        RUNNER: saas-linux-small-amd64
+      - ARCH: arm64
+        RUNNER: saas-linux-small-arm64
+  tags: [$RUNNER]
+  services:
+    - docker:29-dind
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+    BUILDX_NO_DEFAULT_ATTESTATIONS: 1
+
+# Join the amd64 and arm64 images into one multi-arch image.
+# imagetools talks to the registry directly, so no Docker daemon (dind) is needed.
+# Tags: <alpine>-<year>.<month>.<pipeline> (fixed), <alpine> (moving), latest (moving, optional).
+.publish_manifest:
+  extends: .registry_login
+  stage: publish
+  tags: [saas-linux-small-amd64]
+  script:
+    - set -- --tag "$IMAGE_NAME:$IMAGE_TAG" --tag "$IMAGE_NAME:$ALPINE_VERSION"
+    - if [ "$TAG_LATEST" = "true" ]; then set -- "$@" --tag "$IMAGE_NAME:latest"; fi
+    - docker buildx imagetools create "$@" "$IMAGE_NAME:$IMAGE_TAG-amd64" "$IMAGE_NAME:$IMAGE_TAG-arm64"
+    - docker buildx imagetools inspect "$IMAGE_NAME:$IMAGE_TAG"

@@ -1,0 +1,15 @@
+# Keys are passed with --secret, never through the build context
+authorized_keys
+*.pub
+id_*
+.git
+.gitignore
+.dockerignore
+*.md
+*.txt
+*.backup*
+build.sh
+Dockerfile
+.github
+.gitlab
+.gitlab-ci.yml

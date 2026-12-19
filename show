@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+import os, sys
+
+# daniel@DC1-HOST4:~$ ip link show type veth
+# 2: eth0@if140: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP mode DEFAULT group default 
+#     link/ether 0a:9e:e5:c6:ab:d1 brd ff:ff:ff:ff:ff:ff link-netnsid 0
+# 142: eth1@if141: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9500 qdisc noqueue state UP mode DEFAULT group default 
+#     link/ether 02:00:00:59:58:dc brd ff:ff:ff:ff:ff:ff link-netnsid 1
+
+# daniel@DC1-HOST4:~$ ip link show type vrf
+# 3: VRF_4: <NOARP,MASTER,UP,LOWER_UP> mtu 65575 qdisc noqueue state UP mode DEFAULT group default qlen 1000
+#     link/ether ca:5e:e2:2a:35:87 brd ff:ff:ff:ff:ff:ff
+# 7: VRF_20: <NOARP,MASTER,UP,LOWER_UP> mtu 65575 qdisc noqueue state UP mode DEFAULT group default qlen 1000
+#     link/ether 06:be:cb:cd:82:02 brd ff:ff:ff:ff:ff:ff
+
+# daniel@DC1-HOST4:~$ ip link show type vlan
+# 4: eth1.4@eth1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9500 qdisc noqueue master VRF_4 state UP mode DEFAULT group default qlen 1000
+#     link/ether 02:00:00:59:58:dc brd ff:ff:ff:ff:ff:ff
+# 8: eth1.20@eth1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9500 qdisc noqueue master VRF_20 state UP mode DEFAULT group default qlen 1000
+#     link/ether 02:00:00:59:58:dc brd ff:ff:ff:ff:ff:ff
+
+# Each mapping: key_tokens -> (template, arg_names)
+# arg_names is a list of placeholders expected after the key
+COMMANDS = {
+    ("ip", "address", "all"): ("ip address", []),
+    ("ip", "address"): ("ip address show dev {iface} | grep -Eo 'inet [0-9.]+/[0-9]*' | cut -d' ' -f2", ["iface"]),
+    ("neighbor",): ("ip neigh show dev {iface}", ["iface"]),
+    ("lldp", "neighbors", "all"): ("sudo lldpcli show neighbor", []),
+    ("lldp", "neighbors"): ("sudo lldpcli show neighbor ports {iface}", ["iface"]),
+    ("ip", "vrf"): ("ip vrf show", []),
+    ("ip", "link", "vrf", "name"): ("ip link show type vrf {vrf}", ["vrf"]),
+    ("ip", "link", "vrf"): ("ip link show type vrf", []),
+    ("ip", "route", "vrf"): ("ip route show table {vrf}", ["vrf"]),
+    ("ip", "route"): ("ip route show", []),
+    ("mac", "addr"): ("ip link show dev {iface} | grep -o 'link/ether [^ ]*' | cut -d' ' -f2", ["iface"]),
+}
+
+def usage():
+    print("Usage: show <command> [args...]")
+    print("Examples:")
+    print("  show ip address all")
+    print("  show ip address <INTFACE>")
+    print("  show neighbor <INTFACE>")
+    print("  show lldp neighbors all")
+    print("  show lldp neighbors <INTFACE>")
+    print("  show ip vrf")
+    print("  show ip link vrf")
+    print("  show ip link vrf name <VRF_NAME>")
+    print("  show ip route vrf <VRF_NAME>")
+    print("  show ip route")
+    print("  show mac addr <interface>")
+    sys.exit(1)
+
+def matches_prefix(user_tokens, key_tokens):
+    if len(user_tokens) != len(key_tokens):
+        return False
+    for u, k in zip(user_tokens, key_tokens):
+        if not k.startswith(u) or len(u) > len(k):
+            return False
+    return True
+
+def main():
+    if len(sys.argv) < 2:
+      usage()
+
+    args = sys.argv[1:]
+    cmd_template = None
+    arg_names = []
+
+    for key_tokens, (template, names) in COMMANDS.items():
+      # try exact prefix match with just the key tokens
+      if matches_prefix(tuple(args[:len(key_tokens)]), key_tokens):
+        cmd_template = template
+        arg_names = names
+        extra_args = args[len(key_tokens):]
+        break
+
+    if not cmd_template:
+      print("Unknown command:", " ".join(args))
+      usage()
+
+    if len(extra_args) < len(arg_names):
+      print("Error: missing arguments for", " ".join(args[:len(key_tokens)]))
+      usage()
+
+    # Build substitution dict
+    subs = {}
+    for name, val in zip(arg_names, extra_args):
+      subs[name] = val
+
+    cmd = cmd_template.format(**subs)
+    print("Executing:", cmd, file=sys.stderr)
+    os.execvp("sh", ["sh", "-c", cmd])
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,79 @@
+---
+# alpine-host image, built from the Dockerfile at the root of the repository.
+# Included by .gitlab-ci.yml.
+#
+# No SSH keys go into this image: it is pushed to a registry. Pass them at runtime
+# (SSH_AUTHORIZED_KEYS or a bind mount, see README.md). SSH host keys are created
+# by each container at start, for the same reason.
+
+# Set the image name, tag and base image once, so the amd64 and arm64 jobs use the same values.
+# The alpine:<version> tag is resolved to a digest here, so both architectures use the same base.
+# Name: $CI_REGISTRY_IMAGE, tag: <alpine_version>-<year>.<month>.<pipeline number>
+alpine_metadata:
+  extends: .registry_login
+  stage: metadata
+  tags: [saas-linux-small-amd64]
+  script:
+    - set -eo pipefail
+    - BASE_NAME="docker.io/library/alpine:$ALPINE_VERSION"
+    - BASE_DIGEST=$(docker buildx imagetools inspect "$BASE_NAME" --format '{{json .Manifest.Digest}}' | tr -d '"')
+    - |
+      {
+        echo "IMAGE_NAME=$CI_REGISTRY_IMAGE"
+        echo "IMAGE_TAG=$ALPINE_VERSION-$(date -u +%Y.%m).$CI_PIPELINE_IID"
+        echo "BASE_NAME=$BASE_NAME"
+        echo "BASE_DIGEST=$BASE_DIGEST"
+      } > image.env
+    - cat image.env
+    - |
+      if grep -E '=$' image.env; then
+        echo "ERROR: A value above is empty."
+        exit 1
+      fi
+  artifacts:
+    reports:
+      dotenv: image.env
+
+alpine_build:
+  extends: .native_build
+  needs: [alpine_metadata]
+  script:
+    # RFC 3339 timestamp for the org.opencontainers.image.created label (busybox date has no --rfc-3339).
+    - RFC3339_TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    - |
+      docker build \
+        --pull \
+        --build-arg "BASE_IMAGE_TAG=$BASE_NAME@$BASE_DIGEST" \
+        --label "org.opencontainers.image.source=$CI_PROJECT_URL" \
+        --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" \
+        --label "org.opencontainers.image.version=$IMAGE_TAG" \
+        --label "org.opencontainers.image.created=$RFC3339_TIMESTAMP" \
+        --label "org.opencontainers.image.base.name=$BASE_NAME" \
+        --label "org.opencontainers.image.base.digest=$BASE_DIGEST" \
+        --tag "$IMAGE_NAME:$IMAGE_TAG-$ARCH" \
+        .
+    # Tools are present and run; no SSH keys of any kind are baked in.
+    - |
+      docker run --rm --entrypoint sh "$IMAGE_NAME:$IMAGE_TAG-$ARCH" -euc '
+        uname -m; cat /etc/alpine-release
+        for b in mcjoin smcroutectl smcrouted pimd pimctl mping msend mreceive dhcptest \
+                 teamd teamdctl lldpd lldpcli vtysh tcpdump iperf3 scapy create_vrf show; do
+          command -v "$b" >/dev/null || { echo "MISSING: $b"; exit 1; }
+        done
+        dhcptest --help 2>&1 | head -1
+        smcrouted -v | head -1
+        pimd -v
+        test ! -e "/home/$USER/.ssh/authorized_keys" || { echo "ERROR: authorized_keys in image"; exit 1; }
+        ! ls /etc/ssh/ssh_host_*_key 2>/dev/null || { echo "ERROR: SSH host keys in image"; exit 1; }
+        echo "All checks passed"'
+    # The entrypoint starts sshd and lldpd.
+    - docker run -d --name smoke -e SSH_AUTHORIZED_KEYS="ssh-ed25519 AAAATEST ci@test" "$IMAGE_NAME:$IMAGE_TAG-$ARCH"
+    - sleep 5
+    - docker logs smoke
+    - docker exec smoke sh -c 'pgrep -x sshd && pgrep lldpd && grep -q ci@test "/home/$USER/.ssh/authorized_keys"'
+    - docker rm -f smoke
+    - docker push "$IMAGE_NAME:$IMAGE_TAG-$ARCH"
+
+alpine_publish:
+  extends: .publish_manifest
+  needs: [alpine_metadata, alpine_build]
