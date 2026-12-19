@@ -86,36 +86,78 @@ round-trip min/avg/max = 5.946/13.238/20.531 ms
 
 ## SSH keys
 
-`authorized_keys` is **not** stored in the repository (see `.gitignore`) and is never sent in the build context (see `.dockerignore`). Provide your public keys in one of these ways:
+`authorized_keys` holds the **public** keys allowed to log in as `daniel`. It is **not** stored in the repository (see `.gitignore`), never sent in the build context (see `.dockerignore`), and never baked into the images built by the GitLab and GitHub pipelines. Provide your keys in one of these ways.
 
-1. **At build time (BuildKit secret)**: put a file named `authorized_keys` next to `build.sh` (or set `AUTHORIZED_KEYS=/path/to/file`), then run `./build.sh alpine:3.24.1`. Manually:
+### 1. Bind mount (recommended)
 
-   ```shell
-   K=$HOME/.ssh/authorized_keys
-   docker build --secret id=authorized_keys,src=$K \
-     --build-arg SSH_KEYS_HASH=$(sha256sum < $K | cut -c1-64) -t alpine-host .
-   ```
+Mount a file from the Containerlab host into the container. Under `kinds: linux:`, it applies to every Linux node of the topology:
 
-   `SSH_KEYS_HASH` is required: BuildKit does not include secret contents in its cache key.
+```yaml
+topology:
+  kinds:
+    linux:
+      image: ghcr.io/ddella/alpine_host:3.25
+      binds:
+        - ~/.ssh/authorized_keys:/home/daniel/.ssh/authorized_keys:ro
+  nodes:
+    client1:
+      kind: linux
+    client2:
+      kind: linux
+```
 
-2. **At runtime (environment variable)**: in the containerlab topology:
+Or for a single node:
 
-   ```yaml
-       client1:
-         kind: linux
-         image: alpine-host
-         env:
-           SSH_AUTHORIZED_KEYS: "ssh-ed25519 AAAA... user@host"
-   ```
+```yaml
+    client1:
+      kind: linux
+      image: ghcr.io/ddella/alpine_host:3.25
+      binds:
+        - ~/.ssh/authorized_keys:/home/daniel/.ssh/authorized_keys:ro
+```
 
-3. **At runtime (bind mount)**:
+- The file is read live: to change the keys, edit the file on the host and redeploy, no rebuild needed.
+- Any file works, not only `~/.ssh/authorized_keys`: for example a `lab_keys` file kept next to the topology (and out of git).
+- sshd refuses the file unless it is owned by `daniel` (uid 1000) or root, and not writable by group or others. If your user on the Containerlab host is uid 1000 (`id -u`), it already matches; otherwise run `sudo chown 1000 <file>`. In all cases: `chmod 600 <file>`.
+- `:ro` keeps the container from changing your host file. With a read-only mount, `SSH_AUTHORIZED_KEYS` (below) is ignored.
 
-   ```yaml
-         binds:
-           - ~/.ssh/authorized_keys:/home/daniel/.ssh/authorized_keys:ro
-   ```
+### 2. Environment variable
+
+`entrypoint.sh` appends each line of `SSH_AUTHORIZED_KEYS` to `authorized_keys` at start, skipping duplicates:
+
+```yaml
+    client1:
+      kind: linux
+      image: ghcr.io/ddella/alpine_host:3.25
+      env:
+        SSH_AUTHORIZED_KEYS: |
+          ssh-ed25519 AAAA... user@host1
+          ssh-ed25519 AAAA... user@host2
+```
+
+### 3. Baked into a local image (BuildKit secret)
+
+Put a file named `authorized_keys` next to `build.sh` (or set `AUTHORIZED_KEYS=/path/to/file`), then run `./build.sh alpine:3.25`. Manually:
+
+```shell
+K=$HOME/.ssh/authorized_keys
+docker build --secret id=authorized_keys,src=$K \
+  --build-arg SSH_KEYS_HASH=$(sha256sum < $K | cut -c1-64) -t alpine-host .
+```
+
+`SSH_KEYS_HASH` is required: BuildKit does not include secret contents in its cache key. Keep such an image local: anyone who pulls it can read the keys and their comments (user and host names).
+
+### Password and host keys
 
 Password login (`daniel` / `alpine123`) stays enabled for lab use; change it with `--build-arg PASSWORD=...`.
+
+Containers from registry images create new SSH host keys at each start, so SSH warns that the host key changed after a redeploy. For lab addresses, you can skip that check in `~/.ssh/config`:
+
+```
+Host 172.100.100.*
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+```
 
 ## CI: GitLab and GitHub
 

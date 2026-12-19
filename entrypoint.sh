@@ -153,12 +153,15 @@ fi
 # Keys passed at runtime (e.g. containerlab 'env: SSH_AUTHORIZED_KEYS: ...')
 if [ -n "$SSH_AUTHORIZED_KEYS" ] && [ -w "$SSH_DIR" ]; then
   AK="$SSH_DIR/authorized_keys"
-  if [ ! -e "$AK" ] || [ -w "$AK" ]; then
+  # touch, not [ -w ]: as root, busybox [ -w ] is true even on a read-only bind mount.
+  if touch "$AK" 2>/dev/null; then
     printf '%s\n' "$SSH_AUTHORIZED_KEYS" | while IFS= read -r key; do
-      [ -n "$key" ] && ! grep -qxF "$key" "$AK" 2>/dev/null && echo "$key" >> "$AK"
+      [ -n "$key" ] && ! grep -qxF "$key" "$AK" && echo "$key" >> "$AK"
     done
     chown "$SSH_USER:wheel" "$AK" && chmod 600 "$AK"
     echo "authorized_keys updated from SSH_AUTHORIZED_KEYS"
+  else
+    echo "authorized_keys is read-only (bind mount): SSH_AUTHORIZED_KEYS ignored"
   fi
 fi
 
