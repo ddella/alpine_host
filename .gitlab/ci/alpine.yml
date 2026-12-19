@@ -52,26 +52,8 @@ alpine_build:
         --label "org.opencontainers.image.base.digest=$BASE_DIGEST" \
         --tag "$IMAGE_NAME:$IMAGE_TAG-$ARCH" \
         .
-    # Tools are present and run; no SSH keys of any kind are baked in.
-    - |
-      docker run --rm --entrypoint sh "$IMAGE_NAME:$IMAGE_TAG-$ARCH" -euc '
-        uname -m; cat /etc/alpine-release
-        for b in mcjoin smcroutectl smcrouted pimd pimctl mping msend mreceive dhcptest \
-                 teamd teamdctl lldpd lldpcli vtysh tcpdump iperf3 scapy create_vrf show; do
-          command -v "$b" >/dev/null || { echo "MISSING: $b"; exit 1; }
-        done
-        dhcptest --help 2>&1 | head -1
-        smcrouted -v | head -1
-        pimd -v
-        test ! -e "/home/$USER/.ssh/authorized_keys" || { echo "ERROR: authorized_keys in image"; exit 1; }
-        ! ls /etc/ssh/ssh_host_*_key 2>/dev/null || { echo "ERROR: SSH host keys in image"; exit 1; }
-        echo "All checks passed"'
-    # The entrypoint starts sshd and lldpd.
-    - docker run -d --name smoke -e SSH_AUTHORIZED_KEYS="ssh-ed25519 AAAATEST ci@test" "$IMAGE_NAME:$IMAGE_TAG-$ARCH"
-    - sleep 5
-    - docker logs smoke
-    - docker exec smoke sh -c 'pgrep -x sshd && pgrep lldpd && grep -q ci@test "/home/$USER/.ssh/authorized_keys"'
-    - docker rm -f smoke
+    # Same tests as the GitHub workflow.
+    - sh ci/test-image.sh "$IMAGE_NAME:$IMAGE_TAG-$ARCH"
     - docker push "$IMAGE_NAME:$IMAGE_TAG-$ARCH"
 
 alpine_publish:

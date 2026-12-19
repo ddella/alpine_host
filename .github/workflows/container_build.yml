@@ -1,0 +1,149 @@
+---
+# Builds the alpine-host image for amd64 and arm64 on native runners (no QEMU),
+# then joins both into one multi-arch image on ghcr.io.
+# GitHub port of .gitlab-ci.yml and .gitlab/ci/alpine.yml; both run the tests in ci/test-image.sh.
+#
+# No SSH keys go into this image: it is pushed to a registry. Pass them at runtime
+# (SSH_AUTHORIZED_KEYS or a bind mount, see README.md). SSH host keys are created
+# by each container at start, for the same reason.
+#
+# Run it from Actions → Build alpine-host container → Run workflow, or with:
+#   gh workflow run container_build.yml -f alpine_version=3.25
+
+name: Build alpine-host container (native runners)
+
+"on":
+  workflow_dispatch:
+    inputs:
+      alpine_version:
+        type: choice
+        required: true
+        description: "select the Alpine version of the base image"
+        options: ["3.23", "3.24", "3.25"]
+        default: "3.25"
+      tag_latest:
+        type: boolean
+        description: "also tag the image as 'latest' (uncheck when rebuilding an older Alpine version)"
+        default: true
+
+run-name: Build alpine-host container (native runners) - Alpine ${{ inputs.alpine_version }}
+
+jobs:
+  # Set the image name, tag and base image once, so the amd64 and arm64 jobs use the same values.
+  # The alpine:<version> tag is resolved to a digest here, so both architectures use the same base.
+  # Name: ghcr.io/<owner>/<repo>, tag: <alpine_version>-<year>.<month>.<run number>
+  image_metadata:
+    runs-on: ubuntu-26.04
+    permissions: {}
+    outputs:
+      image_name: ${{ steps.metadata.outputs.image_name }}
+      image_tag: ${{ steps.metadata.outputs.image_tag }}
+      base_name: ${{ steps.metadata.outputs.base_name }}
+      base_digest: ${{ steps.metadata.outputs.base_digest }}
+    steps:
+      - name: Set image name and tag, resolve base image 🏷️
+        id: metadata
+        # Explicit shell enables pipefail, so a failed lookup stops the job.
+        shell: bash
+        env:
+          ALPINE_VERSION: ${{ inputs.alpine_version }}
+        run: |
+          base_name="docker.io/library/alpine:$ALPINE_VERSION"
+          base_digest=$(docker buildx imagetools inspect "$base_name" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          {
+            # ghcr.io names must be lowercase.
+            echo "image_name=ghcr.io/${GITHUB_REPOSITORY,,}"
+            echo "image_tag=$ALPINE_VERSION-$(date -u +%Y.%m).$GITHUB_RUN_NUMBER"
+            echo "base_name=$base_name"
+            echo "base_digest=$base_digest"
+          } | tee metadata.env >> "$GITHUB_OUTPUT"
+          cat metadata.env
+          if grep -E '=$' metadata.env; then
+            echo "::error::A value above is empty."
+            exit 1
+          fi
+
+  build_image:
+    needs: image_metadata
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE_NAME: ${{ needs.image_metadata.outputs.image_name }}
+      IMAGE_TAG: ${{ needs.image_metadata.outputs.image_tag }}
+      BASE_NAME: ${{ needs.image_metadata.outputs.base_name }}
+      BASE_DIGEST: ${{ needs.image_metadata.outputs.base_digest }}
+      BUILDX_NO_DEFAULT_ATTESTATIONS: 1
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Checkout code ✅
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Login to GitHub Container Registry 🗝️
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Get RFC3339 timestamp for org.opencontainers.image.created label ⌚
+        run: echo "RFC3339_TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
+      - name: Build image 🔨
+        run: |
+          docker build \
+            --pull \
+            --build-arg "BASE_IMAGE_TAG=$BASE_NAME@$BASE_DIGEST" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$IMAGE_TAG" \
+            --label "org.opencontainers.image.created=$RFC3339_TIMESTAMP" \
+            --label "org.opencontainers.image.base.name=$BASE_NAME" \
+            --label "org.opencontainers.image.base.digest=$BASE_DIGEST" \
+            --tag "$IMAGE_NAME:$IMAGE_TAG-$ARCH" \
+            .
+
+      - name: Check image 🔍
+        run: sh ci/test-image.sh "$IMAGE_NAME:$IMAGE_TAG-$ARCH"
+
+      - name: Push image 🚀
+        run: docker push "$IMAGE_NAME:$IMAGE_TAG-$ARCH"
+
+  # Join the amd64 and arm64 images into one multi-arch image.
+  # Tags: <alpine>-<year>.<month>.<run> (fixed), <alpine> (moving), latest (moving, optional).
+  publish_manifest:
+    needs: [image_metadata, build_image]
+    runs-on: ubuntu-26.04
+    permissions:
+      packages: write
+    env:
+      IMAGE_NAME: ${{ needs.image_metadata.outputs.image_name }}
+      IMAGE_TAG: ${{ needs.image_metadata.outputs.image_tag }}
+      ALPINE_VERSION: ${{ inputs.alpine_version }}
+      TAG_LATEST: ${{ inputs.tag_latest }}
+    steps:
+      - name: Login to GitHub Container Registry 🗝️
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish multi-arch image 🏷️
+        run: |
+          tags=(--tag "$IMAGE_NAME:$IMAGE_TAG" --tag "$IMAGE_NAME:$ALPINE_VERSION")
+          if [ "$TAG_LATEST" = "true" ]; then tags+=(--tag "$IMAGE_NAME:latest"); fi
+          docker buildx imagetools create "${tags[@]}" \
+            "$IMAGE_NAME:$IMAGE_TAG-amd64" \
+            "$IMAGE_NAME:$IMAGE_TAG-arm64"
+          docker buildx imagetools inspect "$IMAGE_NAME:$IMAGE_TAG"

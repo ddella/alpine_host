@@ -117,12 +117,19 @@ round-trip min/avg/max = 5.946/13.238/20.531 ms
 
 Password login (`daniel` / `alpine123`) stays enabled for lab use; change it with `--build-arg PASSWORD=...`.
 
-## GitLab CI
+## CI: GitLab and GitHub
 
-The pipeline (`.gitlab-ci.yml` and `.gitlab/ci/alpine.yml`) runs manually only: **Build → Pipelines → New pipeline**, or `glab ci run --input "alpine_version:3.25"`.
-It builds on native amd64 and arm64 runners, tests the image, and publishes a multi-arch image to the project's container registry:
+Both pipelines do the same thing and run manually only:
 
-- `<alpine>-<year>.<month>.<pipeline>`: fixed, e.g. `3.25-2026.12.7`
+| | GitLab | GitHub |
+|---|---|---|
+| Files | `.gitlab-ci.yml`, `.gitlab/ci/alpine.yml` | `.github/workflows/container_build.yml` |
+| Start | Build → Pipelines → New pipeline, or `glab ci run --input "alpine_version:3.25"` | Actions → Run workflow, or `gh workflow run container_build.yml -f alpine_version=3.25` |
+| Image | `registry.gitlab.com/<owner>/<project>` | `ghcr.io/<owner>/<repo>` |
+
+They build on native amd64 and arm64 runners, test the image with `ci/test-image.sh` (also usable locally: `ci/test-image.sh alpine-host:latest`), and publish a multi-arch image with these tags:
+
+- `<alpine>-<year>.<month>.<run>`: fixed, e.g. `3.25-2026.12.7`
 - `<alpine>`: e.g. `3.25`
 - `latest`: unless `tag_latest` is unchecked
 

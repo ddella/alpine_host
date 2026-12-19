@@ -13,3 +13,4 @@ Dockerfile
 .github
 .gitlab
 .gitlab-ci.yml
+ci
